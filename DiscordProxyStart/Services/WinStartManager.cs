@@ -92,6 +92,7 @@ namespace DiscordProxyStart.Servers
                     process.StartInfo.FileName = exePath;
                     process.StartInfo.Arguments = cmd;
                     process.StartInfo.WorkingDirectory = appPathFirst;
+                    ApplyProxyEnvironment(process.StartInfo, proxy);
                     process.Start();
 
                     //TODO 等待升级窗口出现并销毁
@@ -136,6 +137,7 @@ namespace DiscordProxyStart.Servers
                     process.StartInfo.FileName = updatePath;
                     process.StartInfo.Arguments = $"--processStart {GetPathDiscordName(appPath)} --a=--proxy-server={proxy}";
                     process.StartInfo.WorkingDirectory = appPath;
+                    ApplyProxyEnvironment(process.StartInfo, proxy);
                     process.Start();
 
                     //TODO 等待升级窗口出现并销毁
@@ -224,6 +226,52 @@ namespace DiscordProxyStart.Servers
 
            
             return proxy.Replace("\"", "").Trim();
+        }
+
+        /// <summary>
+        /// 把代理注入到子进程的环境变量里。
+        ///
+        /// 背景（Discord 1.0.9273 起）：updater.node 里的 updater_client::proxy 改为只读
+        /// HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings（ProxyEnable/
+        /// ProxyServer/ProxyOverride），不再读环境变量，所以以前靠 version.dll 钩
+        /// GetEnvironmentVariableW 的做法对更新器失效了。
+        ///
+        /// 但更新器底层用的 reqwest 在构建 Client 时始终会追加一个 "system" 代理
+        /// （ProxyMatcher::system()），其实现是 hyper-util 的 from_system()：
+        ///     let mut builder = Self::from_env();   // 先读 ALL_PROXY/HTTP_PROXY/HTTPS_PROXY/NO_PROXY
+        ///     win::with_system(&mut builder);       // 注册表 ProxyEnable==0 时直接 return
+        /// 并且 ClientBuilder::proxy() 才会把 auto_sys_proxy 置为 false ——
+        /// 也就是说只要系统代理是关的（updater_client 读不到可用代理、不会显式设置），
+        /// reqwest 就会回落到环境变量。
+        ///
+        /// 因此这里只写进程环境，不碰任何注册表项。
+        /// </summary>
+        private static void ApplyProxyEnvironment(ProcessStartInfo startInfo, string proxy)
+        {
+            if (string.IsNullOrWhiteSpace(proxy))
+            {
+                return;
+            }
+
+            var value = proxy.Replace("\"", "").Trim();
+            if (value.Length == 0)
+            {
+                return;
+            }
+
+            //EnvironmentVariables 只有在非 ShellExecute 模式下才可用
+            startInfo.UseShellExecute = false;
+
+            foreach (var name in new[]
+                     {
+                         "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
+                         "http_proxy", "https_proxy", "all_proxy"
+                     })
+            {
+                startInfo.EnvironmentVariables[name] = value;
+            }
+
+            SimpleLogger.Instance.Info($"[ProxyEnv]已注入代理环境变量 {value}");
         }
 
         private static (List<string> allPaths, string lastVersionPath) GetAppPath(string setupPath)
