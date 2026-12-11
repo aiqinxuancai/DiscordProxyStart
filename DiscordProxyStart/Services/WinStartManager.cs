@@ -92,6 +92,7 @@ namespace DiscordProxyStart.Servers
                     process.StartInfo.FileName = exePath;
                     process.StartInfo.Arguments = cmd;
                     process.StartInfo.WorkingDirectory = appPathFirst;
+                    ApplyProxyEnvironment(process.StartInfo, proxy);
                     process.Start();
 
                     //TODO 等待升级窗口出现并销毁
@@ -136,6 +137,7 @@ namespace DiscordProxyStart.Servers
                     process.StartInfo.FileName = updatePath;
                     process.StartInfo.Arguments = $"--processStart {GetPathDiscordName(appPath)} --a=--proxy-server={proxy}";
                     process.StartInfo.WorkingDirectory = appPath;
+                    ApplyProxyEnvironment(process.StartInfo, proxy);
                     process.Start();
 
                     //TODO 等待升级窗口出现并销毁
@@ -200,12 +202,19 @@ namespace DiscordProxyStart.Servers
                 throw new Exception(LocalizationManager.Instance.GetString("ConfigNotFound"));
             }
 
-            var proxy = ini.GetValue("Config", "Proxy");
+            var proxy = ini.GetValue("Config", "Proxy").Replace("\"", "").Trim();
 
             if (string.IsNullOrEmpty(proxy))
             {
                 throw new Exception(LocalizationManager.Instance.GetString("ProxyNotSet"));
             }
+
+            // 兼容 README 中 socks:// 写法：Discord 1.0.9273+ 的 updater.node 与 version.dll 仅识别 socks5://
+            if (proxy.StartsWith("socks://", StringComparison.OrdinalIgnoreCase))
+            {
+                proxy = "socks5://" + proxy.Substring("socks://".Length);
+            }
+
             ProxyParser proxyParser = ProxyParser.Parse(proxy);
             
             //如果是需要认证的，则采用gost转发的策略
@@ -223,7 +232,44 @@ namespace DiscordProxyStart.Servers
             }
 
            
-            return proxy.Replace("\"", "").Trim();
+            return proxy;
+        }
+
+        /// <summary>
+        /// 为子进程注入代理环境变量以兼容 Discord 1.0.9273+ 的 Rust 更新器（updater.node）。
+        ///
+        /// 1.0.9273 起 updater_client::proxy 禁用了 reqwest 默认的 auto_sys_proxy，
+        /// 改为自行读取环境变量 HTTP_PROXY / ALL_PROXY / NO_PROXY 与注册表系统代理，
+        /// 且不再读取 HTTPS_PROXY，导致旧版仅 hook HTTP_PROXY/HTTPS_PROXY 的方案失效。
+        /// 注入 ALL_PROXY 可使更新器的 HTTPS 请求走指定代理（当 Windows 系统代理开启时，
+        /// 注册表 ProxyServer 对应的 Proxy::https 优先级高于 ALL_PROXY）。
+        /// </summary>
+        private static void ApplyProxyEnvironment(ProcessStartInfo startInfo, string proxy)
+        {
+            if (string.IsNullOrWhiteSpace(proxy))
+            {
+                return;
+            }
+
+            var value = proxy.Replace("\"", "").Trim();
+            if (value.Length == 0)
+            {
+                return;
+            }
+
+            // 自定义 Environment 要求 UseShellExecute 为 false
+            startInfo.UseShellExecute = false;
+
+            // updater_client::proxy 检测到 REQUEST_METHOD（CGI 环境）时会禁用所有代理
+            startInfo.Environment.Remove("REQUEST_METHOD");
+
+            foreach (var name in new[] { "ALL_PROXY", "HTTP_PROXY", "HTTPS_PROXY" })
+            {
+                startInfo.Environment.Remove(name);
+                startInfo.Environment[name] = value;
+            }
+
+            SimpleLogger.Instance.Info($"[ProxyEnv]已注入代理环境变量 {value}");
         }
 
         private static (List<string> allPaths, string lastVersionPath) GetAppPath(string setupPath)
