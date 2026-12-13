@@ -15,7 +15,7 @@ namespace DiscordProxyStart.Utils
         public IniFile(string filePath)
         {
             _filePath = filePath;
-            _sections = new Dictionary<string, Section>();
+            _sections = new Dictionary<string, Section>(StringComparer.OrdinalIgnoreCase);
             Load();
         }
 
@@ -27,8 +27,8 @@ namespace DiscordProxyStart.Utils
 
             public Section()
             {
-                Values = new Dictionary<string, string>();
-                Comments = new Dictionary<string, string>();
+                Values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                Comments = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             }
         }
 
@@ -54,17 +54,20 @@ namespace DiscordProxyStart.Utils
                     continue;
                 }
 
-                // 处理节
+                // 处理节（大小写不敏感复用已有节，避免重复节覆盖旧键）
                 if (trimmedLine.StartsWith("[") && trimmedLine.EndsWith("]"))
                 {
-                    string sectionName = trimmedLine.Substring(1, trimmedLine.Length - 2);
-                    currentSection = new Section();
+                    string sectionName = trimmedLine.Substring(1, trimmedLine.Length - 2).Trim();
+                    if (!_sections.TryGetValue(sectionName, out currentSection))
+                    {
+                        currentSection = new Section();
+                        _sections[sectionName] = currentSection;
+                    }
                     if (!string.IsNullOrEmpty(currentComment))
                     {
                         currentSection.SectionComment = currentComment;
                         currentComment = "";
                     }
-                    _sections[sectionName] = currentSection;
                     continue;
                 }
 
